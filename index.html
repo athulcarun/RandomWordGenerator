@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Word Flash Cards</title>
+<style>
+  :root {
+    box-sizing: border-box;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: #2e0854;
+    color: #ffffff;
+    font-family: "Segoe UI", system-ui, -apple-system, "Noto Sans", "Noto Sans Malayalam", "Noto Sans Devanagari", "Noto Sans Tamil", "Noto Sans Kannada", "Noto Sans Hebrew", "Noto Sans KR", sans-serif;
+    display: flex;
+    flex-direction: column;
+    padding: 12px 16px;
+    height: 100%;
+  }
+  .toolbar {
+    display: flex;
+    gap: 8px;
+    justify-content: center;
+    align-items: center;
+    flex-wrap: wrap;
+    width: 100%;
+    max-width: 900px;
+    margin: 0 auto;
+  }
+  select, .tbtn {
+    font-size: 16px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 2px solid #b388ff;
+    background: #451a7a;
+    color: #fff;
+    cursor: pointer;
+    font-weight: 400;
+  }
+  .tbtn.active { background: #b388ff; color: #2e0854; }
+  #stage {
+    flex: 1;
+    width: 100%;
+    max-width: 900px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+    cursor: pointer;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    touch-action: manipulation;
+  }
+  #word {
+    font-weight: 400;
+    line-height: 1.1;
+    margin: 0;
+    white-space: nowrap;
+    font-size: 30vh;
+    pointer-events: none;
+  }
+  #details {
+    width: 100%;
+    max-width: 700px;
+    text-align: center;
+    margin-top: 10px;
+    min-height: 2.5em;
+    pointer-events: none;
+  }
+  #ipa { font-size: clamp(18px, 3.5vw, 24px); color: #e6d6ff; margin: 0 0 6px; font-weight: 400; }
+  #def { font-size: clamp(16px, 3vw, 20px); color: #d9c7f5; margin: 0; line-height: 1.4; font-weight: 400; }
+  .hidden { display: none !important; }
+  footer {
+    font-size: 14px;
+    color: #bfa6e6;
+    text-align: center;
+    margin-top: 6px;
+    font-weight: 400;
+    min-height: 1.4em;
+  }
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <select id="lang" aria-label="Language">
+    <option value="en">English</option>
+    <option value="ml">Malayalam</option>
+    <option value="hi">Hindi</option>
+    <option value="ta">Tamil</option>
+    <option value="kn">Kannada</option>
+    <option value="sa">Sanskrit</option>
+    <option value="ko">Korean</option>
+    <option value="he">Hebrew</option>
+    <option value="es">Spanish</option>
+    <option value="fr">French</option>
+  </select>
+  <button id="detailsBtn" class="tbtn">Show details</button>
+</div>
+
+<div id="stage" role="button" tabindex="0" aria-label="Tap for next word. Press and hold to copy.">
+  <p id="word">Loading…</p>
+  <div id="details" class="hidden">
+    <p id="ipa"></p>
+    <p id="def"></p>
+  </div>
+</div>
+
+<footer id="status">Tap for next word · Press and hold to copy</footer>
+
+<script>
+// Wiktionary category and script rules per language.
+// "re" keeps only plain single-word titles written in that language's script.
+const LANGS = {
+  en: { name: "English",   cat: "English lemmas",   re: /^[A-Za-zÀ-ÿ]+$/ },
+  ml: { name: "Malayalam", cat: "Malayalam lemmas", re: /^[\u0D00-\u0D7F]+$/ },
+  hi: { name: "Hindi",     cat: "Hindi lemmas",     re: /^[\u0900-\u097F]+$/ },
+  ta: { name: "Tamil",     cat: "Tamil lemmas",     re: /^[\u0B80-\u0BFF]+$/ },
+  kn: { name: "Kannada",   cat: "Kannada lemmas",   re: /^[\u0C80-\u0CFF]+$/ },
+  sa: { name: "Sanskrit",  cat: "Sanskrit lemmas",  re: /^[\u0900-\u097F]+$/ },
+  ko: { name: "Korean",    cat: "Korean lemmas",    re: /^[\uAC00-\uD7AF]+$/ },
+  he: { name: "Hebrew",    cat: "Hebrew lemmas",    re: /^[\u0590-\u05FF]+$/ },
+  es: { name: "Spanish",   cat: "Spanish lemmas",   re: /^[A-Za-zÀ-ÿ]+$/ },
+  fr: { name: "French",    cat: "French lemmas",    re: /^[A-Za-zÀ-ÿ]+$/ }
+};
+const API = "https://en.wiktionary.org/w/api.php";
+const MAX_PAGES = 6;      // up to 3,000 category members per language
+const MAX_TITLES = 3000;
+
+const langSel = document.getElementById("lang");
+const stage = document.getElementById("stage");
+const wordEl = document.getElementById("word");
+const statusEl = document.getElementById("status");
+const detailsBtn = document.getElementById("detailsBtn");
+const detailsBox = document.getElementById("details");
+const ipaEl = document.getElementById("ipa");
+const defEl = document.getElementById("def");
+
+let showDetails = false;
+let currentWord = "";
+let currentLang = "";
+const wordCache = {};     // lang -> array of words
+const detailCache = {};   // lang|word -> {ipa, def}
+const decks = {};         // lang -> {order, pos}
+const loading = {};       // lang -> promise
+
+const DEFAULT_STATUS = "Tap for next word · Press and hold to copy";
+
+// ---------- Wiktionary: word lists ----------
+async function loadWords(lang) {
+  if (wordCache[lang]) return wordCache[lang];
+  if (loading[lang]) return loading[lang];
+  loading[lang] = (async () => {
+    const info = LANGS[lang];
+    let titles = [];
+    let cont = null;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      let url = `${API}?action=query&list=categorymembers&cmtitle=${encodeURIComponent("Category:" + info.cat)}&cmlimit=500&cmnamespace=0&format=json&origin=*`;
+      if (cont) url += `&cmcontinue=${encodeURIComponent(cont)}`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error("Wiktionary request failed (" + res.status + ")");
+      const data = await res.json();
+      const members = (data.query && data.query.categorymembers) || [];
+      for (const m of members) {
+        if (info.re.test(m.title)) titles.push(m.title);
+      }
+      cont = data.continue ? data.continue.cmcontinue : null;
+      if (!cont || titles.length >= MAX_TITLES) break;
+    }
+    titles = [...new Set(titles)];
+    if (titles.length === 0) throw new Error("No words found for " + info.name);
+    wordCache[lang] = titles;
+    return titles;
+  })();
+  try {
+    return await loading[lang];
+  } finally {
+    delete loading[lang];
+  }
+}
+
+function nextFromDeck(lang, words) {
+  let deck = decks[lang];
+  if (!deck || deck.pos >= deck.order.length) {
+    const last = deck ? deck.order[deck.order.length - 1] : null;
+    const order = shuffle(words);
+    if (order.length > 1 && order[0] === last) {
+      [order[0], order[order.length - 1]] = [order[order.length - 1], order[0]];
+    }
+    deck = decks[lang] = { order, pos: 0 };
+  }
+  return deck.order[deck.pos++];
+}
+
+function shuffle(arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+// ---------- Wiktionary: pronunciation and definition ----------
+function cleanWikitext(s) {
+  let out = s;
+  let prev;
+  do {
+    prev = out;
+    out = out.replace(/\{\{[^{}]*\}\}/g, "");
+  } while (out !== prev);
+  out = out.replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, "$1");
+  out = out.replace(/<ref[^>]*>[\s\S]*?<\/ref>/g, "");
+  out = out.replace(/<[^>]+>/g, "");
+  out = out.replace(/''+/g, "");
+  out = out.replace(/&nbsp;/g, " ");
+  return out.replace(/\s+/g, " ").trim();
+}
+
+async function loadDetail(lang, word) {
+  const key = lang + "|" + word;
+  if (detailCache[key]) return detailCache[key];
+  const url = `${API}?action=parse&page=${encodeURIComponent(word)}&prop=wikitext&format=json&origin=*`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error("Wiktionary request failed (" + res.status + ")");
+  const data = await res.json();
+  const text = data.parse && data.parse.wikitext ? data.parse.wikitext["*"] : "";
+  const name = LANGS[lang].name;
+
+  // Find this language's section, e.g. "==Malayalam==", up to the next level-2 heading.
+  const start = text.search(new RegExp("^==\\s*" + name + "\\s*==\\s*$", "m"));
+  let section = "";
+  if (start !== -1) {
+    const rest = text.slice(start + 1);
+    const nextHeading = rest.search(/^==[^=]/m);
+    section = nextHeading === -1 ? rest : rest.slice(0, nextHeading);
+  }
+
+  // Pronunciation: first {{IPA|...}} template, keeping its /.../ or [...] part.
+  let ipa = "";
+  const ipaTpl = section.match(/\{\{IPA[^}]*\}\}/);
+  if (ipaTpl) {
+    const m = ipaTpl[0].match(/\/[^\/\n|}]+\/|\[[^\]\n|}]+\]/);
+    if (m) ipa = m[0];
+  }
+
+  // Definition: first numbered sense line.
+  let def = "";
+  const defLine = section.match(/^#(?![:*#])\s*(.+)$/m);
+  if (defLine) def = cleanWikitext(defLine[1]);
+
+  const result = { ipa, def };
+  detailCache[key] = result;
+  return result;
+}
+
+// ---------- Display ----------
+function fitWord() {
+  const maxW = stage.clientWidth;
+  const maxH = stage.clientHeight * (showDetails ? 0.7 : 1);
+  if (!maxW || !maxH) return;
+  let size = Math.min(maxH, 400);
+  wordEl.style.fontSize = size + "px";
+  let guard = 0;
+  while ((wordEl.scrollWidth > maxW || wordEl.offsetHeight > maxH) && size > 8 && guard < 200) {
+    size -= Math.max(1, size * 0.03);
+    wordEl.style.fontSize = size + "px";
+    guard++;
+  }
+}
+
+function setStatus(text, temporary) {
+  statusEl.textContent = text;
+  clearTimeout(setStatus.t);
+  if (temporary) {
+    setStatus.t = setTimeout(() => { statusEl.textContent = DEFAULT_STATUS; }, 1500);
+  }
+}
+
+async function refreshDetails() {
+  if (!showDetails) return;
+  if (!currentWord) {
+    detailsBox.classList.add("hidden");
+    return;
+  }
+  detailsBox.classList.remove("hidden");
+  ipaEl.textContent = "Loading…";
+  defEl.textContent = "";
+  const word = currentWord;
+  const lang = currentLang;
+  try {
+    const d = await loadDetail(lang, word);
+    if (word !== currentWord) return; // user moved on
+    ipaEl.textContent = d.ipa ? d.ipa : "Pronunciation not found";
+    defEl.textContent = d.def ? d.def : "Definition not found";
+  } catch (e) {
+    if (word !== currentWord) return;
+    ipaEl.textContent = "";
+    defEl.textContent = "Could not load details";
+  }
+  fitWord();
+}
+
+async function showNext() {
+  const lang = langSel.value;
+  try {
+    const words = await loadWords(lang);
+    currentLang = lang;
+    currentWord = nextFromDeck(lang, words);
+    wordEl.textContent = currentWord;
+    wordEl.lang = lang;
+    fitWord();
+    setStatus(DEFAULT_STATUS, false);
+    refreshDetails();
+  } catch (e) {
+    setStatus(e.message + ". Check your connection and try again.", false);
+  }
+}
+
+function copyCurrent() {
+  if (!currentWord) return;
+  const text = currentWord;
+  const fallback = () => {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    setStatus(ok ? "Copied: " + text : "Copy failed", true);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text)
+      .then(() => setStatus("Copied: " + text, true))
+      .catch(fallback);
+  } else {
+    fallback();
+  }
+}
+
+// ---------- Interaction ----------
+let holdTimer = null;
+let didCopy = false;
+stage.addEventListener("pointerdown", () => {
+  didCopy = false;
+  clearTimeout(holdTimer);
+  holdTimer = setTimeout(() => {
+    didCopy = true;
+    copyCurrent();
+  }, 600);
+});
+stage.addEventListener("pointerup", () => {
+  clearTimeout(holdTimer);
+  if (!didCopy) showNext();
+});
+stage.addEventListener("pointerleave", () => clearTimeout(holdTimer));
+stage.addEventListener("pointercancel", () => clearTimeout(holdTimer));
+stage.addEventListener("contextmenu", e => e.preventDefault());
+stage.addEventListener("keydown", e => {
+  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); showNext(); }
+});
+
+detailsBtn.addEventListener("click", () => {
+  showDetails = !showDetails;
+  detailsBtn.classList.toggle("active", showDetails);
+  detailsBtn.textContent = showDetails ? "Hide details" : "Show details";
+  if (showDetails) refreshDetails();
+  else detailsBox.classList.add("hidden");
+  fitWord();
+});
+
+langSel.addEventListener("change", () => {
+  currentWord = "";
+  wordEl.textContent = "Loading…";
+  detailsBox.classList.add("hidden");
+  setStatus("Loading words from Wiktionary…", false);
+  showNext();
+});
+
+window.addEventListener("resize", fitWord);
+
+// Start: load the default language and show its first word.
+setStatus("Loading words from Wiktionary…", false);
+showNext();
+</script>
+</body>
+</html>
