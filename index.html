@@ -159,20 +159,30 @@ async function loadWords(lang) {
   if (loading[lang]) return loading[lang];
   loading[lang] = (async () => {
     const info = LANGS[lang];
+    // Starting letters for sampling across the whole alphabet, not just the first pages.
+    const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => String.fromCharCode(a + i));
+    const latin = [...range(65, 90), ...range(97, 122)];
+    const starts = {
+      en: latin, es: latin, fr: latin,
+      ml: range(0x0D05, 0x0D39),
+      hi: range(0x0905, 0x0939),
+      sa: range(0x0905, 0x0939),
+      ta: range(0x0B85, 0x0BB9),
+      kn: range(0x0C85, 0x0CB9),
+      he: range(0x05D0, 0x05EA),
+      ko: Array.from({ length: 19 }, (_, i) => String.fromCharCode(0xAC00 + i * 588))
+    }[lang];
+    const jobs = starts.map(p => {
+      const url = `${API}?action=query&list=categorymembers&cmtitle=${encodeURIComponent("Category:" + info.cat)}&cmstartsortkeyprefix=${encodeURIComponent(p)}&cmlimit=150&cmnamespace=0&format=json&origin=*`;
+      return fetch(url).then(r => (r.ok ? r.json() : null)).catch(() => null);
+    });
+    const results = await Promise.all(jobs);
     let titles = [];
-    let cont = null;
-    for (let page = 0; page < MAX_PAGES; page++) {
-      let url = `${API}?action=query&list=categorymembers&cmtitle=${encodeURIComponent("Category:" + info.cat)}&cmlimit=500&cmnamespace=0&format=json&origin=*`;
-      if (cont) url += `&cmcontinue=${encodeURIComponent(cont)}`;
-      const res = await fetch(url);
-      if (!res.ok) throw new Error("Wiktionary request failed (" + res.status + ")");
-      const data = await res.json();
-      const members = (data.query && data.query.categorymembers) || [];
+    for (const data of results) {
+      const members = (data && data.query && data.query.categorymembers) || [];
       for (const m of members) {
         if (info.re.test(m.title)) titles.push(m.title);
       }
-      cont = data.continue ? data.continue.cmcontinue : null;
-      if (!cont || titles.length >= MAX_TITLES) break;
     }
     titles = [...new Set(titles)];
     if (titles.length === 0) throw new Error("No words found for " + info.name);
